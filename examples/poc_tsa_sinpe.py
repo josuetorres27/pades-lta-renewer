@@ -2,7 +2,6 @@
 """
 Prueba de Concepto (POC): Consumo del servicio de Sellado de Tiempo TSA-SINPE (BCCR)
 Autor: Proyecto PAdES-LTA Renewer
-UCR - CI-0140 Calidad de Software
 """
 
 import sys
@@ -42,7 +41,7 @@ def main():
             sample_data = f.read()
         label = target_path.name
     else:
-        sample_data = b"Documento de prueba academico - CI-0140 Calidad de Software (UCR) - Preservacion PAdES-LTA"
+        sample_data = b"Documento de prueba - Preservacion PAdES-LTA"
         label = "Buffer de texto de prueba"
 
     # 2. Calcular el digest SHA-256

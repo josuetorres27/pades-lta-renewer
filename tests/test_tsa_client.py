@@ -32,7 +32,7 @@ def test_build_request_structure():
 def test_live_tsa_sinpe_request():
     """Prueba de integración con el servicio público en vivo de la TSA-SINPE."""
     client = TSASinpeClient()
-    data = b"Integrity check for CI-0140 Software Quality"
+    data = b"Integrity check for PAdES-LTA Renewer"
     result = client.stamp_bytes(data, algorithm="sha256")
 
     assert result.is_granted is True

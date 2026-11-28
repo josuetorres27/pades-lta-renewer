@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Script CLI: Inyección incremental PAdES-B-LT (/DSS) + PAdES-B-LTA (/DocTimeStamp)
-Autor: Proyecto PAdES-LTA Renewer (UCR - CI-0140 Calidad de Software)
+Autor: Proyecto PAdES-LTA Renewer
 """
 
 import sys

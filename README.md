@@ -9,7 +9,7 @@
 
 PAdES-LTA Renewer is a Python library, set of command-line examples and minimal Flask web interface that extends the long-term verifiability of digitally signed PDF documents. It collects the validation material of every signature (X.509 certificates, CRLs and OCSP responses) into the document's `/DSS` dictionary and then appends an RFC 3161 document timestamp (`/DocTimeStamp`) issued by the SINPE Time Stamping Authority (TSA-SINPE) of the Central Bank of Costa Rica (BCCR). Both steps are written as PDF incremental updates, so existing signatures are not modified, and the result is a PAdES-B-LTA document as defined in ETSI EN 319 142-1.
 
-It is a research project for the course CI-0140 Software Quality at the University of Costa Rica (UCR), guided by Professor Alexander Barquero Elizondo, Ph.D. The project targets Costa Rica's digital signature framework: Law 8454 (Ley de Certificados, Firmas Digitales y Documentos Electrónicos) and the MICITT Política de Formatos Oficiales V.4.0. The web interface and the messages printed by the tools are in Spanish.
+It is an open-source research project that targets Costa Rica's digital signature framework: Law 8454 (Ley de Certificados, Firmas Digitales y Documentos Electrónicos) and the MICITT Política de Formatos Oficiales V.4.0. The web interface and the messages printed by the tools are in Spanish.
 
 ---
 
