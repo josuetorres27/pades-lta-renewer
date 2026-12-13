@@ -24,6 +24,7 @@ import requests
 from asn1crypto import cms, crl, ocsp, pem, tsp, x509
 from cryptography import x509 as cx509
 from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
 from pypdf.generic import ArrayObject, DictionaryObject, IndirectObject
 
@@ -138,45 +139,174 @@ def _get_aki(cert: x509.Certificate) -> Optional[bytes]:
     return None
 
 
-def _verify_cert_signature(child_der: bytes, parent_der: bytes) -> bool:
-    """Verifica criptográficamente la firma de child_der con la llave pública de parent_der."""
-    try:
-        child = cx509.load_der_x509_certificate(child_der)
-        parent = cx509.load_der_x509_certificate(parent_der)
-        pub_key = parent.public_key()
-        sig_hash = child.signature_hash_algorithm
+RSASSA_PSS_OID = "1.2.840.113549.1.1.10"
+OCSP_SIGNING_EKU_OID = "1.3.6.1.5.5.7.3.9"
+UNVERIFIED_EVIDENCE_DETAIL = (
+    "La firma de la evidencia de revocación no pudo verificarse con la CA emisora; "
+    "no se usa para decidir el estado del certificado."
+)
 
+_HASHES_BY_NAME = {
+    "sha1": hashes.SHA1,
+    "sha224": hashes.SHA224,
+    "sha256": hashes.SHA256,
+    "sha384": hashes.SHA384,
+    "sha512": hashes.SHA512,
+}
+
+
+def _verify_signature_with_cert(
+    signer_der: bytes,
+    signature: bytes,
+    signed_bytes: bytes,
+    sig_oid: str,
+    sig_hash: Optional[hashes.HashAlgorithm],
+) -> bool:
+    """
+    Verifica ``signature`` sobre ``signed_bytes`` con la llave pública del certificado
+    ``signer_der`` (RSA PKCS#1 v1.5 y PSS, ECDSA y Ed25519).
+    """
+    try:
+        pub_key = cx509.load_der_x509_certificate(signer_der).public_key()
         if isinstance(pub_key, rsa.RSAPublicKey):
-            sig_oid = child.signature_algorithm_oid.dotted_string
-            # 1.2.840.113549.1.1.10 = RSASSA-PSS
-            if sig_oid == "1.2.840.113549.1.1.10":
+            if sig_hash is None:
+                return False
+            if sig_oid == RSASSA_PSS_OID:
                 pub_key.verify(
-                    child.signature,
-                    child.tbs_certificate_bytes,
+                    signature,
+                    signed_bytes,
                     padding.PSS(mgf=padding.MGF1(sig_hash), salt_length=padding.PSS.AUTO),
                     sig_hash,
                 )
             else:
-                pub_key.verify(
-                    child.signature,
-                    child.tbs_certificate_bytes,
-                    padding.PKCS1v15(),
-                    sig_hash,
-                )
+                pub_key.verify(signature, signed_bytes, padding.PKCS1v15(), sig_hash)
             return True
         if isinstance(pub_key, ec.EllipticCurvePublicKey):
-            pub_key.verify(
-                child.signature,
-                child.tbs_certificate_bytes,
-                ec.ECDSA(sig_hash),
-            )
+            if sig_hash is None:
+                return False
+            pub_key.verify(signature, signed_bytes, ec.ECDSA(sig_hash))
             return True
         if isinstance(pub_key, ed25519.Ed25519PublicKey):
-            pub_key.verify(child.signature, child.tbs_certificate_bytes)
+            pub_key.verify(signature, signed_bytes)
             return True
     except (InvalidSignature, Exception):
         return False
     return False
+
+
+def _verify_cert_signature(child_der: bytes, parent_der: bytes) -> bool:
+    """Verifica criptográficamente la firma de child_der con la llave pública de parent_der."""
+    try:
+        child = cx509.load_der_x509_certificate(child_der)
+        sig_hash = child.signature_hash_algorithm
+        sig_oid = child.signature_algorithm_oid.dotted_string
+    except Exception:
+        return False
+    return _verify_signature_with_cert(parent_der, child.signature, child.tbs_certificate_bytes, sig_oid, sig_hash)
+
+
+def _asn1_signature_params(algo: Any) -> Tuple[str, Optional[hashes.HashAlgorithm]]:
+    """OID y hash de un ``SignedDigestAlgorithm`` de asn1crypto (incluye los parámetros de PSS)."""
+    oid = algo["algorithm"].dotted
+    try:
+        hash_name = algo.hash_algo
+    except (ValueError, KeyError):
+        hash_name = None
+    hash_cls = _HASHES_BY_NAME.get(hash_name or "")
+    return oid, (hash_cls() if hash_cls else None)
+
+
+def _verify_crl_signature(crl_obj: crl.CertificateList, issuer_der: Optional[bytes]) -> bool:
+    """True si la CRL está firmada por la llave de la CA emisora del certificado consultado."""
+    if issuer_der is None:
+        return False
+    try:
+        issuer = x509.Certificate.load(issuer_der)
+        if crl_obj["tbs_cert_list"]["issuer"].dump() != issuer["tbs_certificate"]["subject"].dump():
+            return False
+        sig_oid, sig_hash = _asn1_signature_params(crl_obj["signature_algorithm"])
+        return _verify_signature_with_cert(
+            issuer_der,
+            crl_obj["signature"].native,
+            crl_obj["tbs_cert_list"].dump(),
+            sig_oid,
+            sig_hash,
+        )
+    except Exception:
+        return False
+
+
+def _is_authorized_ocsp_responder(
+    responder_der: bytes, issuer_der: bytes, produced_at: Optional[datetime]
+) -> bool:
+    """
+    Respondedor delegado según RFC 6960 §4.2.2.2: emitido por la misma CA que el certificado
+    consultado, con la EKU ``id-kp-OCSPSigning`` y vigente cuando produjo la respuesta.
+    """
+    try:
+        responder = cx509.load_der_x509_certificate(responder_der)
+        eku = responder.extensions.get_extension_for_class(cx509.ExtendedKeyUsage).value
+        if not any(oid.dotted_string == OCSP_SIGNING_EKU_OID for oid in eku):
+            return False
+        if produced_at is not None:
+            validity = x509.Certificate.load(responder_der)["tbs_certificate"]["validity"]
+            not_before = _ensure_utc(validity["not_before"].native)
+            not_after = _ensure_utc(validity["not_after"].native)
+            if not (not_before <= _ensure_utc(produced_at) <= not_after):
+                return False
+    except Exception:
+        return False
+    return _verify_cert_signature(responder_der, issuer_der)
+
+
+def _verify_ocsp_signature(basic: ocsp.BasicOCSPResponse, issuer_der: bytes) -> bool:
+    """
+    True si la ``BasicOCSPResponse`` está firmada por la CA emisora o por un respondedor
+    delegado incluido en ``certs`` y autorizado por esa misma CA.
+    """
+    try:
+        tbs_bytes = basic["tbs_response_data"].dump()
+        signature = basic["signature"].native
+        sig_oid, sig_hash = _asn1_signature_params(basic["signature_algorithm"])
+        produced_at = basic["tbs_response_data"]["produced_at"].native
+    except Exception:
+        return False
+
+    if _verify_signature_with_cert(issuer_der, signature, tbs_bytes, sig_oid, sig_hash):
+        return True
+    if not basic["certs"]:
+        return False
+    for responder in basic["certs"]:
+        try:
+            responder_der = responder.dump()
+        except Exception:
+            continue
+        if _is_authorized_ocsp_responder(responder_der, issuer_der, produced_at) and _verify_signature_with_cert(
+            responder_der, signature, tbs_bytes, sig_oid, sig_hash
+        ):
+            return True
+    return False
+
+
+def _resolve_evidence(evaluated: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """
+    Solo la evidencia con firma verificada decide el estado. Si toda la evidencia que
+    corresponde al certificado tiene una firma inválida, se informa como no verificada
+    (estado ``unknown``) sin repetir lo que esa evidencia afirma.
+    """
+    if not evaluated:
+        return None
+    verified = [item for item in evaluated if item["signature_valid"]]
+    if verified:
+        return _select_best_evidence(verified)
+    sample = max(evaluated, key=lambda item: str(item.get("this_update") or ""))
+    return {
+        **sample,
+        "status": "unknown",
+        "revocation_time": None,
+        "revocation_reason": None,
+        "detail": UNVERIFIED_EVIDENCE_DETAIL,
+    }
 
 
 def _is_self_signed(cert: x509.Certificate, cert_der: bytes) -> bool:
@@ -430,6 +560,7 @@ class CertificatePool:
                 if parsed["response_status"].native != "successful":
                     continue
                 basic = parsed["response_bytes"]["response"].parsed
+                signature_valid: Optional[bool] = None
                 for single in basic["tbs_response_data"]["responses"]:
                     cid = single["cert_id"]
                     if (
@@ -437,6 +568,8 @@ class CertificatePool:
                         and cid["issuer_name_hash"].native == issuer_name_hash
                         and cid["issuer_key_hash"].native == issuer_key_hash
                     ):
+                        if signature_valid is None:
+                            signature_valid = _verify_ocsp_signature(basic, issuer_der)
                         cstatus = single["cert_status"].name
                         rev_time = None
                         rev_reason = None
@@ -455,17 +588,26 @@ class CertificatePool:
                             "revocation_reason": rev_reason,
                             "source_url": src_label,
                             "stale": _is_stale(next_update),
+                            "signature_valid": signature_valid,
                             "der_bytes": raw_ocsp,
                         })
             except Exception:
                 continue
 
-        if not evaluated:
-            return None
-        return _select_best_evidence(evaluated)
+        return _resolve_evidence(evaluated)
 
-    def query_crl(self, cert_der: bytes, crl_urls: List[str]) -> Optional[Dict[str, Any]]:
+    def query_crl(
+        self, cert_der: bytes, crl_urls: List[str], issuer_der: Optional[bytes] = None
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Estado del certificado según las CRL descargadas y las embebidas (/DSS).
+
+        Cada CRL se verifica con la llave de ``issuer_der`` (el siguiente eslabón de la
+        cadena); sin él se busca el emisor en el pool.
+        """
         cert = x509.Certificate.load(cert_der)
+        if issuer_der is None:
+            issuer_der = self.find_issuer(cert_der)
         serial = cert["tbs_certificate"]["serial_number"].native
         issuer_dump = cert["tbs_certificate"]["issuer"].dump()
 
@@ -499,6 +641,7 @@ class CertificatePool:
                 tbs = crl_obj["tbs_cert_list"]
                 if tbs["issuer"].dump() != issuer_dump:
                     continue
+                signature_valid = _verify_crl_signature(crl_obj, issuer_der)
                 revoked_list = tbs["revoked_certificates"]
                 rev_entry = None
                 if revoked_list:
@@ -523,14 +666,13 @@ class CertificatePool:
                     "source_url": src_label,
                     "entries_count": len(revoked_list) if revoked_list else 0,
                     "stale": _is_stale(next_update),
+                    "signature_valid": signature_valid,
                     "der_bytes": raw_crl,
                 })
             except Exception:
                 continue
 
-        if not evaluated:
-            return None
-        return _select_best_evidence(evaluated)
+        return _resolve_evidence(evaluated)
 
 
 
@@ -811,17 +953,29 @@ def build_chain_to_root(
         if not info["is_self_signed"] and parent_der is not None:
             ocsp_res = None
             for o_url in info["ocsp_urls"]:
-                ocsp_res = pool.query_ocsp(c_der, parent_der, o_url)
-                if ocsp_res is not None:
+                res = pool.query_ocsp(c_der, parent_der, o_url)
+                if res is not None and (ocsp_res is None or res["signature_valid"]):
+                    ocsp_res = res
+                if ocsp_res is not None and ocsp_res["signature_valid"]:
                     break
-            crl_res = pool.query_crl(c_der, info["crl_urls"]) if info["crl_urls"] else None
+            crl_res = (
+                pool.query_crl(c_der, info["crl_urls"], issuer_der=parent_der) if info["crl_urls"] else None
+            )
 
-            chosen = ocsp_res or crl_res
+            # Se prefiere OCSP, pero solo una evidencia con firma verificada decide el estado:
+            # si la respuesta OCSP no se pudo verificar se recurre a la CRL.
+            found = [res for res in (ocsp_res, crl_res) if res]
+            verified = [res for res in found if res["signature_valid"]]
+            chosen = (verified or found or [None])[0]
             if chosen:
                 rev_info = {k: v for k, v in chosen.items() if k != "der_bytes"}
                 if ocsp_res and crl_res:
-                    rev_info["crl_also_checked"] = True
-                    rev_info["crl_status"] = crl_res["status"]
+                    if chosen is ocsp_res:
+                        rev_info["crl_also_checked"] = True
+                        rev_info["crl_status"] = crl_res["status"]
+                    else:
+                        rev_info["ocsp_also_checked"] = True
+                        rev_info["ocsp_status"] = ocsp_res["status"]
 
         info["revocation"] = rev_info
         info["impact_explanation"] = _explain_node_impact(info, role_hint)

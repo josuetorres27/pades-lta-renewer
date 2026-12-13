@@ -167,8 +167,14 @@ def build_crl(
     last_update: Optional[datetime] = None,
     next_update: Optional[datetime] = None,
     revoked_serials: Iterable[int] = (),
+    signing_key: Optional[rsa.RSAPrivateKey] = None,
 ) -> bytes:
-    """CRL firmada por la CA raíz de la PKI sintética."""
+    """
+    CRL a nombre de la CA raíz de la PKI sintética, firmada con su llave.
+
+    Con ``signing_key`` se firma con otra llave: una CRL falsificada que conserva el DN del
+    emisor legítimo.
+    """
     now = _now()
     last_update = last_update or (now - timedelta(days=1))
     next_update = next_update or (now + timedelta(days=6))
@@ -185,7 +191,72 @@ def build_crl(
             .revocation_date(last_update)
             .build()
         )
-    return builder.sign(pki["root_key"], hashes.SHA256()).public_bytes(serialization.Encoding.DER)
+    key = signing_key or pki["root_key"]
+    return builder.sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.DER)
+
+
+def build_ocsp_responder(
+    pki: Dict[str, Any],
+    ocsp_signing: bool = True,
+    issuer_cert: Optional[x509.Certificate] = None,
+    issuer_key: Optional[rsa.RSAPrivateKey] = None,
+) -> Dict[str, Any]:
+    """
+    Certificado de respondedor OCSP delegado (RFC 6960 §4.2.2.2) y su llave.
+
+    Por omisión lo emite la CA raíz con la EKU ``id-kp-OCSPSigning``; ``ocsp_signing=False``
+    omite la EKU y ``issuer_cert``/``issuer_key`` lo hacen emitir por otra CA.
+    """
+    now = _now()
+    issuer_cert = issuer_cert or pki["root"]
+    issuer_key = issuer_key or pki["root_key"]
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    eku = [ExtendedKeyUsageOID.OCSP_SIGNING] if ocsp_signing else [ExtendedKeyUsageOID.CLIENT_AUTH]
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(
+            x509.Name(
+                [
+                    x509.NameAttribute(NameOID.COUNTRY_NAME, "CR"),
+                    x509.NameAttribute(NameOID.COMMON_NAME, "RESPONDEDOR OCSP PRUEBA"),
+                ]
+            )
+        )
+        .issuer_name(issuer_cert.subject)
+        .public_key(key.public_key())
+        .serial_number(4004)
+        .not_valid_before(now - timedelta(days=30))
+        .not_valid_after(now + timedelta(days=365))
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
+        .add_extension(x509.ExtendedKeyUsage(eku), critical=False)
+        .sign(issuer_key, hashes.SHA256())
+    )
+    return {"cert": cert, "der": _der(cert), "key": key}
+
+
+def build_rogue_ca() -> Dict[str, Any]:
+    """CA autofirmada ajena a la PKI sintética, que usa el mismo DN que la CA raíz."""
+    now = _now()
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    name = x509.Name(
+        [
+            x509.NameAttribute(NameOID.COUNTRY_NAME, "CR"),
+            x509.NameAttribute(NameOID.ORGANIZATION_NAME, "PKI DE PRUEBA"),
+            x509.NameAttribute(NameOID.COMMON_NAME, "CA RAIZ PRUEBA CR"),
+        ]
+    )
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(6006)
+        .not_valid_before(now - timedelta(days=30))
+        .not_valid_after(now + timedelta(days=3650))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    return {"cert": cert, "der": _der(cert), "key": key}
 
 
 def ocsp_cert_id_hashes(issuer_cert: x509.Certificate) -> Dict[str, bytes]:
@@ -226,35 +297,49 @@ def build_ocsp(
     status: str = "good",
     this_update: Optional[datetime] = None,
     next_update: Optional[datetime] = None,
+    responder: Optional[Dict[str, Any]] = None,
+    signing_key: Optional[rsa.RSAPrivateKey] = None,
 ) -> bytes:
-    """Respuesta OCSP (RFC 6960) en DER para el certificado indicado."""
+    """
+    Respuesta OCSP (RFC 6960) en DER para el certificado indicado.
+
+    La firma la CA raíz, salvo que se pase ``responder`` (de :func:`build_ocsp_responder`):
+    entonces la firma ese respondedor delegado y su certificado viaja en ``certs``.
+    ``signing_key`` firma con otra llave sin cambiar el ``responderID`` (una respuesta falsa).
+    """
     now = _now()
     this_update = this_update or now
     next_update = next_update or (now + timedelta(days=1))
-    hashes = ocsp_cert_id_hashes(pki["root"])
+    id_hashes = ocsp_cert_id_hashes(pki["root"])
     root_asn1 = ax509.Certificate.load(pki["root_der"])
+    signer_asn1 = ax509.Certificate.load(responder["der"]) if responder else root_asn1
+    key = signing_key or (responder["key"] if responder else pki["root_key"])
 
     single = {
         "cert_id": {
             "hash_algorithm": {"algorithm": "sha1"},
-            "issuer_name_hash": hashes["issuer_name_hash"],
-            "issuer_key_hash": hashes["issuer_key_hash"],
+            "issuer_name_hash": id_hashes["issuer_name_hash"],
+            "issuer_key_hash": id_hashes["issuer_key_hash"],
             "serial_number": serial,
         },
         "cert_status": _cert_status(status, this_update - timedelta(days=2)),
         "this_update": this_update,
         "next_update": next_update,
     }
+    tbs_response_data = ocsp.ResponseData(
+        {
+            "responder_id": {"by_name": signer_asn1["tbs_certificate"]["subject"]},
+            "produced_at": this_update,
+            "responses": [single],
+        }
+    )
+    signature = key.sign(tbs_response_data.dump(), asym_padding.PKCS1v15(), hashes.SHA256())
     basic = ocsp.BasicOCSPResponse(
         {
-            "tbs_response_data": {
-                "responder_id": {"by_name": root_asn1["tbs_certificate"]["subject"]},
-                "produced_at": this_update,
-                "responses": [single],
-            },
+            "tbs_response_data": tbs_response_data,
             "signature_algorithm": {"algorithm": "sha256_rsa"},
-            "signature": b"\x11" * 256,
-            "certs": [root_asn1],
+            "signature": signature,
+            "certs": [signer_asn1],
         }
     )
     return ocsp.OCSPResponse(
@@ -566,7 +651,9 @@ __all__ = [
     "attach_signature_field",
     "build_crl",
     "build_ocsp",
+    "build_ocsp_responder",
     "build_pki",
+    "build_rogue_ca",
     "build_signature_cms",
     "build_tst_token",
     "dss_dictionary",
