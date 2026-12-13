@@ -4,6 +4,8 @@ Pruebas unitarias y de integración para el cliente TSA-SINPE (RFC 3161).
 
 import hashlib
 
+import pytest
+
 from pades_renewer.tsa_client import TSASinpeClient
 from pades_renewer.utils import compute_hash
 
@@ -29,6 +31,7 @@ def test_build_request_structure():
     assert req["message_imprint"]["hash_algorithm"]["algorithm"].native == "sha256"
 
 
+@pytest.mark.live
 def test_live_tsa_sinpe_request():
     """Prueba de integración con el servicio público en vivo de la TSA-SINPE."""
     client = TSASinpeClient()

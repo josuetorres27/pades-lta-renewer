@@ -1,5 +1,6 @@
 # PAdES-LTA Renewer
 
+[![CI](https://img.shields.io/github/actions/workflow/status/josuetorres27/pades-lta-renewer/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI)](https://github.com/josuetorres27/pades-lta-renewer/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Flask](https://img.shields.io/badge/Flask-2.3%2B-000000?style=flat-square&logo=flask&logoColor=white)](https://flask.palletsprojects.com/)
 [![PAdES](https://img.shields.io/badge/PAdES-B--LTA-1F6FEB?style=flat-square)](#standards)
@@ -306,6 +307,20 @@ The image runs a single worker with eight threads, because renewed PDFs are kept
 ```bash
 pytest -v
 ```
+
+Two tests are marked `live` because they contact the real TSA-SINPE: the live timestamp request and the renewal of the PDF named by `PADES_REAL_PDF`. Leave them out to run fully offline:
+
+```bash
+pytest -m "not live"
+```
+
+GitHub Actions (`.github/workflows/ci.yml`) runs on every push to `main` and on every pull request:
+
+- `ruff check .`.
+- The offline suite on Python 3.10, 3.11, 3.12 and 3.13.
+- A Docker image build, then a check that the API inside the container answers, requires the API key and runs as a non-root user.
+
+The `live` tests run only on demand, from the **Run workflow** button of the CI workflow with the *live* option checked, so the TSA-SINPE is not contacted on every push.
 
 | Test File | Tests | Scope |
 | :--- | :---: | :--- |
