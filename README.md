@@ -17,7 +17,7 @@ It is an open-source research project that targets Costa Rica's digital signatur
 
 - **TSA-SINPE Client (`tsa_client.py`):** Builds RFC 3161 `TimeStampReq` structures (SHA-256 by default, random 64-bit nonce, certificate request) in ASN.1 DER, sends them over HTTP POST to `http://tsa.sinpe.fi.cr/tsaHttp/` and parses the `TimeStampResp`: status, nonce match, generation time, policy OID, serial number and attached certificates.
 - **Command Line (`cli.py`):** `pades-renewer inspect` and `pades-renewer renew` subcommands, with human-readable or `--json` output, `--no-remote` for purely offline analysis and exit codes suitable for scripting.
-- **PKI Inspector (`pki_inspector.py`):** Lists every signature and document timestamp in a PDF, recomputes the `/ByteRange` digest and compares it with the CMS `messageDigest` attribute or the timestamp's message imprint, and builds each X.509 chain toward a self-signed root from embedded certificates, `/DSS` and AIA `caIssuers` downloads, verifying every certificate signature against its issuer. The evidence already carried by the document (`/DSS`) is always used, so a PAdES-B-LT file can be validated without network access, and revocation evidence past its `nextUpdate` is reported as stale instead of passing for current.
+- **PKI Inspector (`pki_inspector.py`):** Lists every signature and document timestamp in a PDF, recomputes the `/ByteRange` digest and compares it with the CMS `messageDigest` attribute or the timestamp's message imprint, and builds each X.509 chain toward a self-signed root from embedded certificates, `/DSS` and AIA `caIssuers` downloads, verifying every certificate signature against its issuer. CRL and OCSP signatures are verified too: a CRL must be signed by the certificate's issuer, and an OCSP response by that issuer or by a delegated responder it issued with the `id-kp-OCSPSigning` EKU (RFC 6960 §4.2.2.2). The evidence already carried by the document (`/DSS`) is always used, so a PAdES-B-LT file can be validated without network access, and revocation evidence past its `nextUpdate` is reported as stale instead of passing for current.
 - **Tolerant Inspection:** A signature whose `/Contents` is not a CMS container (a legacy `/adbe.x509.rsa_sha1` field, a truncated token, a field written by another signer) is reported as its own entry instead of aborting the analysis of the rest of the document, and a `/DSS` dictionary that is not a dictionary is flagged and rebuilt on renewal.
 - **Certificate Analysis:** Reports validity status per chain link (with a 180-day "expiring soon" threshold), role (signer, TSA, issuing CA, policy CA, root CA), key and signature algorithms, key usage, certificate policies (OID, explicit text, CPS URLs) and revocation status via OCSP (RFC 6960) and CRL (RFC 5280).
 - **Profile Detection:** Classifies the document as PAdES-B-B, PAdES-B-T, PAdES-B-LT or PAdES-B-LTA from the signatures, timestamps and `/DSS` dictionary it finds.
@@ -53,7 +53,7 @@ It is an open-source research project that targets Costa Rica's digital signatur
 
 ## Limitations
 
-- **Signature Checks:** The inspector compares `/ByteRange` digests and verifies certificate-chain signatures, but it does not verify the CMS signature value of signers, the signature of timestamp tokens or the signatures of OCSP responses and CRLs.
+- **Signature Checks:** The inspector compares `/ByteRange` digests and verifies certificate-chain signatures, but it does not verify the CMS signature value of signers or the signature of timestamp tokens. CRL and OCSP signatures are verified; evidence whose signature fails is never used to decide the revocation status.
 - **Trust Anchors:** A chain "reaches the root" when it ends in a self-signed CA certificate; there is no configured trust store.
 - **Profile Detection:** The PAdES level is inferred from the presence of signatures, timestamps and `/DSS`; it is not a full ETSI conformance validation. A document whose signatures cannot be interpreted at all is reported as `Desconocido` instead of being classified silently.
 - **Revocation Freshness:** Evidence past its `nextUpdate` is labelled `stale: true` in the report, but it is still the evidence used: validity is not re-evaluated at the signing or stamping time.
@@ -207,7 +207,7 @@ if result.success:
 
 Both functions accept `fetch_remote=False` to stay offline: only the certificates, CRL and OCSP responses already inside the document are used. `renew_pdf_to_lta` reports every failure in `RenewalResult.error_message` instead of raising, and only rejects invalid arguments (`algorithm`, `token_buffer_bytes`) with `ValueError`.
 
-The inspection report also carries the fields that describe what could not be verified: `unreadable_signatures` (plus a `warnings` list), `dss.malformed`/`dss.error` for a broken `/DSS` dictionary, `signature.signer_certificate_found`, and `revocation.stale` for evidence past its `nextUpdate`.
+The inspection report also carries the fields that describe what could not be verified: `unreadable_signatures` (plus a `warnings` list), `dss.malformed`/`dss.error` for a broken `/DSS` dictionary, `signature.signer_certificate_found`, `revocation.stale` for evidence past its `nextUpdate`, and `revocation.signature_valid`, which says whether the CRL or OCSP response was verified against the issuing CA (or an authorized delegated OCSP responder). Only verified evidence decides `revocation.status`: when the only evidence that matches a certificate fails verification, the status is reported as `unknown` with `signature_valid: false` and an explanatory `detail`, and a chain node falls back from an unverified OCSP response to a verified CRL (`ocsp_also_checked`/`ocsp_status` then record the OCSP result).
 
 ---
 
@@ -223,10 +223,10 @@ pytest -v
 | :--- | :---: | :--- |
 | **`tests/test_tsa_client.py`** | 3 | Hashing, `TimeStampReq` structure and a live request to TSA-SINPE |
 | **`tests/test_pki_and_injector.py`** | 6 | Offline renewal with a synthetic PKI and mocked TSA (classic xref, xref stream, oversized token), Flask routes and validation, end-to-end web renewal and an optional live renewal of a real PDF |
-| **`tests/test_revocation_evidence.py`** | 10 | `/DSS` evidence reused with and without network, `stale` evidence, fresh-over-stale selection, OCSP `CertID` hashes checked against an independent RFC 6960 computation, revocation propagated to the chain node and preserved across renewal |
+| **`tests/test_revocation_evidence.py`** | 24 | `/DSS` evidence reused with and without network, `stale` evidence, fresh-over-stale selection, OCSP `CertID` hashes checked against an independent RFC 6960 computation, revocation propagated to the chain node and preserved across renewal, forged CRLs and OCSP responses, valid and unauthorized delegated OCSP responders |
 | **`tests/test_robust_inspection.py`** | 22 | Legacy `/adbe.x509.rsa_sha1` containers, unreadable signatures, empty `SignerInfo`, corrupt and single-reference `/DSS`, signer-certificate resolution, renewal of damaged documents, argument validation and non-raising error reporting |
 | **`tests/test_cli.py`** | 14 | `inspect`/`renew` output, `--json`, `-o`, hash algorithm, exit codes, `--version` and execution through `python -m pades_renewer.cli` |
-| **`Total`** | **55** | |
+| **`Total`** | **69** | |
 
 Every test except the two live ones runs offline against `tests/support_pki.py`, which builds a synthetic PKI, real CRL and OCSP structures, signed PDFs and a local TSA. `test_live_tsa_sinpe_request` needs network access to TSA-SINPE. `test_real_costa_rica_pdf_live_renewal` is skipped unless the `PADES_REAL_PDF` environment variable points to a signed PAdES-B-T PDF:
 
