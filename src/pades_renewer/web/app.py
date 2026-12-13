@@ -12,22 +12,13 @@ import uuid
 
 from flask import Flask, jsonify, render_template, request, send_file
 
+from ..api import ServiceSettings, create_api_blueprint
 from ..pdf_injector import renew_pdf_to_lta
+from ..utils import lta_download_name as _sanitize_download_name
 
 
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 MAX_CACHED_DOWNLOADS = 32
-
-
-def _sanitize_download_name(original_name: str) -> str:
-    clean = Path(original_name or "documento.pdf").name
-    clean = "".join(ch for ch in clean if ch not in '\\/:*?"<>|\r\n\x00').strip()
-    if not clean:
-        clean = "documento.pdf"
-    stem = clean[:-4] if clean.lower().endswith(".pdf") else clean
-    if stem.lower().endswith("_lta"):
-        return f"{stem}.pdf"
-    return f"{stem}_LTA.pdf"
 
 
 def create_app() -> Flask:
@@ -45,6 +36,9 @@ def create_app() -> Flask:
     url_cache: Dict[str, Tuple[float, bytes]] = {}
     download_store: "OrderedDict[str, Tuple[str, bytes, float]]" = OrderedDict()
     store_lock = threading.Lock()
+
+    # La API REST v1 se sirve junto a la interfaz y comparte su caché de descargas PKI.
+    app.register_blueprint(create_api_blueprint(ServiceSettings.from_env(), url_cache=url_cache))
 
     @app.errorhandler(413)
     def handle_too_large(_err):

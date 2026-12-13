@@ -1,0 +1,11 @@
+.git
+.claude
+.venv
+venv
+**/__pycache__
+.pytest_cache
+.ruff_cache
+output
+tests
+examples
+*.pdf
