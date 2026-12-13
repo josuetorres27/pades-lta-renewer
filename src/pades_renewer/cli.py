@@ -34,7 +34,7 @@ def _build_parser() -> argparse.ArgumentParser:
         description="Inspección y renovación de sellos de tiempo PAdES-B-LTA (RFC 3161 / ETSI EN 319 142).",
     )
     parser.add_argument("--version", action="version", version=f"{PROGRAMA} {__version__}")
-    subparsers = parser.add_subparsers(dest="comando", required=True, metavar="{inspect,renew}")
+    subparsers = parser.add_subparsers(dest="comando", required=True, metavar="{inspect,renew,serve}")
 
     insp = subparsers.add_parser(
         "inspect",
@@ -90,6 +90,17 @@ def _build_parser() -> argparse.ArgumentParser:
         help="No descarga evidencias adicionales: usa solo lo embebido en el PDF.",
     )
     ren.add_argument("--json", action="store_true", help="Emite el resultado en JSON.")
+
+    srv = subparsers.add_parser(
+        "serve",
+        help="Levanta la API REST /api/v1 (servidor de desarrollo; en producción use gunicorn).",
+        description=(
+            "Levanta la API REST /api/v1. La configuración se lee de las variables PADES_* "
+            "(PADES_API_KEYS, PADES_TSA_URL, ...). En producción use gunicorn o la imagen Docker."
+        ),
+    )
+    srv.add_argument("--host", default="127.0.0.1", help="Interfaz de escucha (por defecto 127.0.0.1).")
+    srv.add_argument("--port", type=int, default=8000, help="Puerto (por defecto 8000).")
     return parser
 
 
@@ -259,6 +270,21 @@ def _cmd_renew(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_serve(args: argparse.Namespace) -> int:
+    from .api import ServiceSettings, create_service_app
+
+    try:
+        settings = ServiceSettings.from_env()
+    except ValueError as exc:
+        print(f"Error de configuración: {exc}", file=sys.stderr)
+        return 2
+    app = create_service_app(settings)
+    auth = "con API key" if settings.auth_required else "sin autenticación (defina PADES_API_KEYS)"
+    print(f"API REST lista en http://{args.host}:{args.port}/api/v1 ({auth})", file=sys.stderr)
+    app.run(host=args.host, port=args.port, debug=False, threaded=True)
+    return 0
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """Punto de entrada de la consola ``pades-renewer``."""
     parser = _build_parser()
@@ -267,6 +293,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return _cmd_inspect(args)
     if args.comando == "renew":
         return _cmd_renew(args)
+    if args.comando == "serve":
+        return _cmd_serve(args)
     parser.error(f"comando desconocido: {args.comando}")
     return 2
 

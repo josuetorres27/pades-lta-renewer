@@ -44,3 +44,15 @@ def compute_file_hash(file_path: Union[str, Path], algorithm: str = "sha256", ch
         while chunk := f.read(chunk_size):
             hasher.update(chunk)
     return hasher.digest()
+
+
+def lta_download_name(original_name: str) -> str:
+    """Nombre seguro para el PDF renovado: ``<nombre>_LTA.pdf`` sin separadores ni caracteres de control."""
+    clean = Path(original_name or "documento.pdf").name
+    clean = "".join(ch for ch in clean if ch not in '\\/:*?"<>|\r\n\x00').strip()
+    if not clean:
+        clean = "documento.pdf"
+    stem = clean[:-4] if clean.lower().endswith(".pdf") else clean
+    if stem.lower().endswith("_lta"):
+        return f"{stem}.pdf"
+    return f"{stem}_LTA.pdf"
