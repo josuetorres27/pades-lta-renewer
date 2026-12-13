@@ -419,6 +419,9 @@ class CertificatePool:
         for embedded_ocsp in self._embedded_ocsps.values():
             candidates.append((embedded_ocsp, EMBEDDED_SOURCE_LABEL))
 
+        # Se evalúan todas las respuestas que correspondan al certificado y se elige con la
+        # misma regla que las CRL: una revocación prevalece y la evidencia vigente se prefiere.
+        evaluated: List[Dict[str, Any]] = []
         for raw_ocsp, src_label in candidates:
             if not raw_ocsp:
                 continue
@@ -443,7 +446,7 @@ class CertificatePool:
                             if rev_info["revocation_reason"]:
                                 rev_reason = str(rev_info["revocation_reason"].native)
                         next_update = _format_iso(single["next_update"].native) if single["next_update"] else None
-                        return {
+                        evaluated.append({
                             "status": cstatus,
                             "method": "OCSP",
                             "this_update": _format_iso(single["this_update"].native),
@@ -453,10 +456,13 @@ class CertificatePool:
                             "source_url": src_label,
                             "stale": _is_stale(next_update),
                             "der_bytes": raw_ocsp,
-                        }
+                        })
             except Exception:
                 continue
-        return None
+
+        if not evaluated:
+            return None
+        return _select_best_evidence(evaluated)
 
     def query_crl(self, cert_der: bytes, crl_urls: List[str]) -> Optional[Dict[str, Any]]:
         cert = x509.Certificate.load(cert_der)
