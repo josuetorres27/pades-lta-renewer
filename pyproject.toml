@@ -38,6 +38,9 @@ dependencies = [
 dev = [
     "pytest>=7.0",
 ]
+server = [
+    "gunicorn>=22.0",
+]
 
 [project.scripts]
 pades-renewer = "pades_renewer.cli:main"
