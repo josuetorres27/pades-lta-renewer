@@ -135,6 +135,51 @@ def test_a_revocation_from_older_evidence_is_not_overridden_by_a_newer_good_one(
     assert result["revocation_time"] is not None
 
 
+def test_stale_ocsp_response_is_labelled():
+    pki = sup.build_pki()
+    stale = sup.build_ocsp(pki, 3003, this_update=NOW - timedelta(days=40), next_update=NOW - timedelta(days=30))
+    pool = _pool(embedded_ocsps=[stale])
+
+    result = pool.query_ocsp(pki["signer_der"], pki["root_der"], sup.DEAD_HTTP_URL)
+
+    assert result is not None
+    assert result["status"] == "good"
+    assert result["stale"] is True
+
+
+def test_fresh_ocsp_response_is_preferred_over_a_stale_one():
+    """Antes se tomaba la primera respuesta que coincidiera, aunque estuviera vencida."""
+    pki = sup.build_pki()
+    stale = sup.build_ocsp(pki, 3003, this_update=NOW - timedelta(days=40), next_update=NOW - timedelta(days=30))
+    fresh = sup.build_ocsp(pki, 3003, this_update=NOW - timedelta(hours=1), next_update=NOW + timedelta(days=1))
+    pool = _pool(embedded_ocsps=[stale, fresh])
+
+    result = pool.query_ocsp(pki["signer_der"], pki["root_der"], sup.DEAD_HTTP_URL)
+
+    assert result is not None
+    assert result["stale"] is False
+    assert result["next_update"] > NOW.isoformat()
+
+
+def test_an_ocsp_revocation_is_not_overridden_by_a_newer_good_response():
+    pki = sup.build_pki()
+    good = sup.build_ocsp(pki, 3003, this_update=NOW - timedelta(hours=1), next_update=NOW + timedelta(days=1))
+    revoked = sup.build_ocsp(
+        pki,
+        3003,
+        status="revoked",
+        this_update=NOW - timedelta(days=40),
+        next_update=NOW - timedelta(days=30),
+    )
+    pool = _pool(embedded_ocsps=[good, revoked])
+
+    result = pool.query_ocsp(pki["signer_der"], pki["root_der"], sup.DEAD_HTTP_URL)
+
+    assert result is not None
+    assert result["status"] == "revoked", "una revocación documentada no caduca como un 'no revocado'"
+    assert result["revocation_time"] is not None
+
+
 def test_chain_node_reports_revocation_from_embedded_evidence():
     pki = sup.build_pki()
     pool = _pool(
