@@ -22,6 +22,7 @@ It is an open-source research project that targets Costa Rica's digital signatur
 - **Certificate Analysis:** Reports validity status per chain link (with a 180-day "expiring soon" threshold), role (signer, TSA, issuing CA, policy CA, root CA), key and signature algorithms, key usage, certificate policies (OID, explicit text, CPS URLs) and revocation status via OCSP (RFC 6960) and CRL (RFC 5280).
 - **Profile Detection:** Classifies the document as PAdES-B-B, PAdES-B-T, PAdES-B-LT or PAdES-B-LTA from the signatures, timestamps and `/DSS` dictionary it finds.
 - **Incremental Injector (`pdf_injector.py`):** Appends a `/DSS` revision (certificates, CRLs and OCSP responses, including the active TSA's chain) with `/Extensions` ADBE ExtensionLevel 8, then appends an invisible `/DocTimeStamp` field (`/SubFilter /ETSI.RFC3161`) whose `/Contents` holds the TSA-SINPE token. It supports both classic cross-reference tables and cross-reference streams and rejects encrypted PDFs.
+- **REST API (`api/`):** Versioned `/api/v1` service with `inspect`, `renew` (JSON report or the renewed PDF directly), document download and deletion, an OpenAPI 3 description, optional API-key authentication, a uniform JSON error format and configuration through `PADES_*` environment variables. It runs standalone under gunicorn or Docker and is also mounted by the web interface.
 - **Web Interface (`web/`):** Flask application with a drag-and-drop zone for one or more PDFs (up to 50 MB each), in-memory processing, a download link for the renewed `<name>_LTA.pdf` and an expandable view of every PKI chain up to the root.
 
 ---
@@ -58,6 +59,7 @@ It is an open-source research project that targets Costa Rica's digital signatur
 - **Profile Detection:** The PAdES level is inferred from the presence of signatures, timestamps and `/DSS`; it is not a full ETSI conformance validation. A document whose signatures cannot be interpreted at all is reported as `Desconocido` instead of being classified silently.
 - **Revocation Freshness:** Evidence past its `nextUpdate` is labelled `stale: true` in the report, but it is still the evidence used: validity is not re-evaluated at the signing or stamping time.
 - **Legacy Containers:** A signature stored as a bare X.509 certificate (`/adbe.x509.rsa_sha1`) yields its signer certificate and chain, but that container does not embed a digest, so its `/ByteRange` cannot be recomputed.
+- **Service State:** Renewed PDFs waiting for download live in the memory of the service process: they are lost on restart, and a multi-process deployment needs a single worker (the Docker image runs one worker with several threads) or sticky sessions. API keys protect `/api/v1` only; the web interface's own `/api/renew` stays open.
 - **Network Access:** Renewal needs access to TSA-SINPE and, unless `fetch_remote=False` or `--no-remote` is used, to the AIA, OCSP and CRL endpoints listed in the certificates.
 
 ---
@@ -72,14 +74,20 @@ pades-lta-renewer/
 ├── src/
 │   └── pades_renewer/
 │       ├── __init__.py
+│       ├── api/
+│       │   ├── __init__.py      # create_service_app(): API-only WSGI application
+│       │   ├── openapi.py       # OpenAPI 3 description served at /api/v1/openapi.json
+│       │   ├── settings.py      # PADES_* environment configuration
+│       │   ├── store.py         # In-memory store of renewed PDFs, with expiry
+│       │   └── v1.py            # /api/v1 blueprint: routes, authentication, errors
 │       ├── cli.py               # `pades-renewer` console entry point
 │       ├── pdf_injector.py      # Incremental /DSS and /DocTimeStamp injection
 │       ├── pki_inspector.py     # Signature, X.509 chain and revocation inspection
 │       ├── tsa_client.py        # RFC 3161 client for TSA-SINPE
-│       ├── utils.py             # Hash helpers
+│       ├── utils.py             # Hash and file-name helpers
 │       └── web/
 │           ├── __init__.py
-│           ├── app.py           # Flask application factory and API
+│           ├── app.py           # Flask application factory (UI, /api/renew and /api/v1)
 │           ├── static/
 │           │   ├── app.js
 │           │   └── styles.css
@@ -91,8 +99,11 @@ pades-lta-renewer/
 │   ├── test_pki_and_injector.py
 │   ├── test_revocation_evidence.py
 │   ├── test_robust_inspection.py
+│   ├── test_service_api.py
 │   └── test_tsa_client.py
+├── .dockerignore
 ├── .gitignore
+├── Dockerfile                   # REST service image (gunicorn)
 ├── LICENSE
 ├── README.md
 ├── conftest.py                  # Lets `pytest` run from a checkout, without installing
@@ -126,6 +137,12 @@ The dependencies are `asn1crypto`, `requests`, `cryptography`, `pypdf` and `Flas
 pip install -e ".[dev]"
 ```
 
+The `server` extra adds `gunicorn` for running the REST API in production:
+
+```bash
+pip install -e ".[server]"
+```
+
 `pyproject.toml` declares the package, its dependencies, the console script and the `pytest`/`ruff` configuration; `templates/` and `static/` are shipped as package data so an installed copy can serve the web interface.
 
 ### Run
@@ -153,6 +170,64 @@ Drop one or more signed PDFs on the page. Each file is renewed in memory to PAdE
 | **`/`** | GET | Web interface |
 | **`/api/renew`** | POST | Renews the PDF sent in the `file` form field and returns a JSON report |
 | **`/api/download/<file_id>`** | GET | Downloads a renewed PDF |
+| **`/api/v1/...`** | | The REST API described below, served by the same process |
+
+### REST API
+
+The REST API lives under `/api/v1`. Start it on its own with the development server:
+
+```bash
+pades-renewer serve --port 8000
+```
+
+or, in production, with gunicorn (see [Deployment](#deployment) for Docker):
+
+```bash
+gunicorn --bind 0.0.0.0:8000 --workers 1 --threads 8 --timeout 120 "pades_renewer.api:create_service_app()"
+```
+
+| Endpoint | Method | Description |
+| :--- | :---: | :--- |
+| **`/api/v1/health`** | GET | Service status, version and whether an API key is required (always public) |
+| **`/api/v1/openapi.json`** | GET | OpenAPI 3 description of the API (always public) |
+| **`/api/v1/inspect`** | POST | Inspection report: profile, `/DSS`, signatures, PKI chains and revocation |
+| **`/api/v1/renew`** | POST | Renews to PAdES-B-LTA; `201` with a JSON report and a download link, or `200` with the PDF itself |
+| **`/api/v1/documents/<id>`** | GET | Downloads a renewed PDF until it expires |
+| **`/api/v1/documents/<id>`** | DELETE | Removes a renewed PDF from memory before it expires |
+
+The PDF is sent either as the `file` field of a `multipart/form-data` form or as the raw body with `Content-Type: application/pdf` (with an optional `filename` query parameter). Query parameters:
+
+- `remote=false` uses only the evidence carried by the PDF, with no AIA, CRL or OCSP downloads (`inspect` and `renew`).
+- `algorithm=sha256|sha384|sha512` selects the timestamp digest (`renew`).
+- `response=pdf`, or `Accept: application/pdf`, returns the renewed PDF directly, with the `X-PAdES-Profile`, `X-PAdES-Original-Profile`, `X-TSA-Timestamp` and `X-TSA-Serial` headers (`renew`).
+
+```bash
+curl -s -X POST "http://127.0.0.1:8000/api/v1/inspect?remote=false" \
+     -H "X-API-Key: $PADES_API_KEY" -F "file=@contrato.pdf"
+
+curl -s -X POST "http://127.0.0.1:8000/api/v1/renew?response=pdf" \
+     -H "X-API-Key: $PADES_API_KEY" -H "Content-Type: application/pdf" \
+     --data-binary @contrato.pdf -o contrato_LTA.pdf
+```
+
+Every error has the same shape, with a stable `code` (`missing_file`, `empty_file`, `invalid_pdf`, `invalid_parameter`, `unsupported_media_type`, `unauthorized`, `payload_too_large`, `unreadable_pdf`, `renewal_failed`, `not_found`, `internal_error`):
+
+```json
+{"error": {"code": "invalid_pdf", "message": "El archivo recibido no tiene cabecera PDF válida (%PDF-)."}}
+```
+
+A failed renewal answers `422` and adds the `renewal` summary, so the client still sees the original profile.
+
+The service reads its configuration from the environment:
+
+| Variable | Default | Description |
+| :--- | :---: | :--- |
+| **`PADES_API_KEYS`** | (empty) | Comma-separated keys accepted in `X-API-Key` or `Authorization: Bearer`; empty leaves the API open |
+| **`PADES_TSA_URL`** | TSA-SINPE | RFC 3161 service used by `renew` |
+| **`PADES_TSA_TIMEOUT`** | `15` | Seconds to wait for the TSA |
+| **`PADES_MAX_UPLOAD_MB`** | `50` | Largest accepted PDF |
+| **`PADES_DOCUMENT_TTL`** | `900` | Seconds a renewed PDF stays available for download |
+| **`PADES_MAX_STORED_DOCUMENTS`** | `32` | Renewed PDFs kept in memory at once; the oldest is dropped first |
 
 ### Command Line
 
@@ -211,6 +286,19 @@ The inspection report also carries the fields that describe what could not be ve
 
 ---
 
+## Deployment
+
+The `Dockerfile` builds an image of the REST API that runs gunicorn as an unprivileged user, with a health check on `/api/v1/health`:
+
+```bash
+docker build -t pades-lta-renewer .
+docker run --rm -p 8000:8000 -e PADES_API_KEYS=change-this-key pades-lta-renewer
+```
+
+The image runs a single worker with eight threads, because renewed PDFs are kept in the process's memory until they are downloaded. Put it behind a reverse proxy that terminates TLS before exposing it.
+
+---
+
 ## Testing
 
 `pytest` is part of the `dev` extra (`pip install -e ".[dev]"`); a root `conftest.py` adds `src/` to `sys.path`, so the suite also runs from a plain checkout:
@@ -226,7 +314,8 @@ pytest -v
 | **`tests/test_revocation_evidence.py`** | 24 | `/DSS` evidence reused with and without network, `stale` evidence, fresh-over-stale selection, OCSP `CertID` hashes checked against an independent RFC 6960 computation, revocation propagated to the chain node and preserved across renewal, forged CRLs and OCSP responses, valid and unauthorized delegated OCSP responders |
 | **`tests/test_robust_inspection.py`** | 22 | Legacy `/adbe.x509.rsa_sha1` containers, unreadable signatures, empty `SignerInfo`, corrupt and single-reference `/DSS`, signer-certificate resolution, renewal of damaged documents, argument validation and non-raising error reporting |
 | **`tests/test_cli.py`** | 14 | `inspect`/`renew` output, `--json`, `-o`, hash algorithm, exit codes, `--version` and execution through `python -m pades_renewer.cli` |
-| **`Total`** | **69** | |
+| **`tests/test_service_api.py`** | 27 | REST API: API-key and Bearer authentication, public health and OpenAPI routes, upload validation and error codes, size limit, multipart and raw-body inspection, renewal as JSON or as a PDF, hash algorithm, TSA rejection, document download, deletion and expiry, environment configuration and the API mounted in the web interface |
+| **`Total`** | **96** | |
 
 Every test except the two live ones runs offline against `tests/support_pki.py`, which builds a synthetic PKI, real CRL and OCSP structures, signed PDFs and a local TSA. `test_live_tsa_sinpe_request` needs network access to TSA-SINPE. `test_real_costa_rica_pdf_live_renewal` is skipped unless the `PADES_REAL_PDF` environment variable points to a signed PAdES-B-T PDF:
 
