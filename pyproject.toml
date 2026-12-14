@@ -47,8 +47,8 @@ server = [
 pades-renewer = "pades_renewer.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/josuetorres27/pades-lta-renewer"
-Source = "https://github.com/josuetorres27/pades-lta-renewer"
+Homepage = "https://github.com/josuetorressibaja/pades-lta-renewer"
+Source = "https://github.com/josuetorressibaja/pades-lta-renewer"
 
 [tool.setuptools]
 package-dir = { "" = "src" }

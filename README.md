@@ -1,6 +1,6 @@
 # PAdES-LTA Renewer
 
-[![CI](https://img.shields.io/github/actions/workflow/status/josuetorres27/pades-lta-renewer/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI)](https://github.com/josuetorres27/pades-lta-renewer/actions/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/josuetorressibaja/pades-lta-renewer/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=CI)](https://github.com/josuetorressibaja/pades-lta-renewer/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Flask](https://img.shields.io/badge/Flask-2.3%2B-000000?style=flat-square&logo=flask&logoColor=white)](https://flask.palletsprojects.com/)
 [![PAdES](https://img.shields.io/badge/PAdES-B--LTA-1F6FEB?style=flat-square)](#standards)
@@ -125,7 +125,7 @@ pades-lta-renewer/
 ### Installation
 
 ```bash
-git clone https://github.com/josuetorres27/pades-lta-renewer.git
+git clone https://github.com/josuetorressibaja/pades-lta-renewer.git
 cd pades-lta-renewer
 python3 -m venv .venv
 source .venv/bin/activate
@@ -346,4 +346,4 @@ This project is licensed under the [MIT License](LICENSE).
 
 ---
 
-Created by **Gabriel Serrano Rojas** ([Portfolio](https://gabrielserranorojas.com/) · [LinkedIn](https://www.linkedin.com/in/gabrielserranor/) · [GitHub](https://github.com/GabrielSerranoUCR)) and **Josue Torres Sibaja** ([Portfolio](https://josuetorressibaja.com/) · [LinkedIn](https://www.linkedin.com/in/josue-torres-sibaja/) · [GitHub](https://github.com/josuetorres27))
+Created by **Gabriel Serrano Rojas** ([Portfolio](https://gabrielserranorojas.com/) · [LinkedIn](https://www.linkedin.com/in/gabrielserranor/) · [GitHub](https://github.com/GabrielSerranoUCR)) and **Josue Torres Sibaja** ([Portfolio](https://josuetorressibaja.com/) · [LinkedIn](https://www.linkedin.com/in/josuetorressibaja/) · [GitHub](https://github.com/josuetorressibaja))
