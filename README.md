@@ -70,32 +70,32 @@ It is an open-source research project that targets Costa Rica's digital signatur
 ```text
 pades-lta-renewer/
 ├── examples/
-│   ├── inject_pades_lta.py      # Script: renew a PDF to PAdES-B-LTA
-│   └── poc_tsa_sinpe.py         # Proof of concept: request a token from TSA-SINPE
+│   ├── inject_pades_lta.py         # Script: renew a PDF to PAdES-B-LTA
+│   └── poc_tsa_sinpe.py            # Proof of concept: request a token from TSA-SINPE
 ├── src/
 │   └── pades_renewer/
 │       ├── __init__.py
 │       ├── api/
-│       │   ├── __init__.py      # create_service_app(): API-only WSGI application
-│       │   ├── openapi.py       # OpenAPI 3 description served at /api/v1/openapi.json
-│       │   ├── settings.py      # PADES_* environment configuration
-│       │   ├── store.py         # In-memory store of renewed PDFs, with expiry
-│       │   └── v1.py            # /api/v1 blueprint: routes, authentication, errors
-│       ├── cli.py               # `pades-renewer` console entry point
-│       ├── pdf_injector.py      # Incremental /DSS and /DocTimeStamp injection
-│       ├── pki_inspector.py     # Signature, X.509 chain and revocation inspection
-│       ├── tsa_client.py        # RFC 3161 client for TSA-SINPE
-│       ├── utils.py             # Hash and file-name helpers
+│       │   ├── __init__.py         # create_service_app(): API-only WSGI application
+│       │   ├── openapi.py          # OpenAPI 3 description served at /api/v1/openapi.json
+│       │   ├── settings.py         # PADES_* environment configuration
+│       │   ├── store.py            # In-memory store of renewed PDFs, with expiry
+│       │   └── v1.py               # /api/v1 blueprint: routes, authentication, errors
+│       ├── cli.py                  # `pades-renewer` console entry point
+│       ├── pdf_injector.py         # Incremental /DSS and /DocTimeStamp injection
+│       ├── pki_inspector.py        # Signature, X.509 chain and revocation inspection
+│       ├── tsa_client.py           # RFC 3161 client for TSA-SINPE
+│       ├── utils.py                # Hash and file-name helpers
 │       └── web/
 │           ├── __init__.py
-│           ├── app.py           # Flask application factory (UI, /api/renew and /api/v1)
+│           ├── app.py              # Flask application factory (UI, /api/renew and /api/v1)
 │           ├── static/
 │           │   ├── app.js
 │           │   └── styles.css
 │           └── templates/
 │               └── index.html
 ├── tests/
-│   ├── support_pki.py           # Synthetic PKI, CRL/OCSP and signed-PDF fixtures
+│   ├── support_pki.py              # Synthetic PKI, CRL/OCSP and signed-PDF fixtures
 │   ├── test_cli.py
 │   ├── test_pki_and_injector.py
 │   ├── test_revocation_evidence.py
@@ -104,13 +104,13 @@ pades-lta-renewer/
 │   └── test_tsa_client.py
 ├── .dockerignore
 ├── .gitignore
-├── Dockerfile                   # REST service image (gunicorn)
+├── Dockerfile                      # REST service image (gunicorn)
 ├── LICENSE
 ├── README.md
-├── conftest.py                  # Lets `pytest` run from a checkout, without installing
-├── pyproject.toml               # Packaging, console script and pytest/ruff config
+├── conftest.py                     # Lets `pytest` run from a checkout, without installing
+├── pyproject.toml                  # Packaging, console script and pytest/ruff config
 ├── requirements.txt
-└── run_web.py                   # Web interface launcher
+└── run_web.py                      # Web interface launcher
 ```
 
 ---
