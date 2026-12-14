@@ -478,6 +478,7 @@ def test_web_app_end_to_end_live_or_mocked(monkeypatch):
     assert dl.data.startswith(b"%PDF-")
 
 
+@pytest.mark.live
 @pytest.mark.skipif(
     REAL_SAMPLE_PDF is None or not REAL_SAMPLE_PDF.is_file(),
     reason="set PADES_REAL_PDF to a signed sample PDF to run this test",
